@@ -16,14 +16,30 @@ let status = 'Abrindo o servidor...';
 const send = (event, data) => { const m = `data: ${JSON.stringify({ event, data })}\n\n`; for (const c of clients) c.write(m); };
 const say = t => { status = t; console.log(t); send('status', { text: t }); };
 
+// Os nomes dos campos mudam entre versões, então procuro em vez de confiar em um caminho só.
+function acha(o, chave, ok, fundo = 4) {
+  if (!o || typeof o !== 'object' || fundo < 0) return undefined;
+  for (const [k, v] of Object.entries(o)) if (chave.test(k)) {
+    if (ok(v)) return v;
+    const d = primeira(v, ok); if (d !== undefined) return d;
+  }
+  for (const v of Object.values(o)) { const d = acha(v, chave, ok, fundo - 1); if (d !== undefined) return d; }
+}
+function primeira(v, ok, fundo = 3) {
+  if (ok(v)) return v;
+  if (v && typeof v === 'object' && fundo > 0) for (const x of Object.values(v)) { const d = primeira(x, ok, fundo - 1); if (d !== undefined) return d; }
+}
+const ehFoto = v => typeof v === 'string' && v.startsWith('https://');
+const ehPreco = v => Number(v) > 0;
 const person = d => {
-  const u = d.user || {}, p = u.profilePicture || u.avatarThumb || {};
+  const u = d.user || {};
   return {
     uniqueId: u.uniqueId || String(u.userId || u.id || ''),
     nickname: u.nickname,
-    profilePictureUrl: u.profilePictureUrl || (p.url || p.urls || p.urlList || [])[0],
+    profilePictureUrl: acha(u, /profilePicture|avatar/i, ehFoto),
   };
 };
+let avisou = false;
 
 let live = null, timer = null, busy = false;
 const later = ms => { clearTimeout(timer); timer = setTimeout(start, ms); };
@@ -42,10 +58,11 @@ async function start() {
   if (WebcastEvent.SHARE) c.on(WebcastEvent.SHARE, d => send('share', person(d)));
   c.on(WebcastEvent.GIFT, d => {
     const g = d.giftDetails || d.gift || {};
+    if (!avisou) { avisou = true; const p = person(d); console.log('primeiro presente:', g.giftName || g.name, '| moedas:', acha(g, /^diamond_?count$/i, ehPreco) ?? 'não achei', '| foto:', p.profilePictureUrl ? 'ok' : 'não achei'); }
     send('gift', {
       ...person(d), giftId: String(d.giftId || ''), groupId: String(d.groupId || ''),
       giftName: g.giftName || g.name || 'presente', giftType: g.giftType ?? g.type,
-      diamondCount: g.diamondCount || 1, repeatCount: d.repeatCount || 1, repeatEnd: !!d.repeatEnd,
+      diamondCount: Number(acha(g, /^diamond_?count$/i, ehPreco) || 0) || 1, repeatCount: d.repeatCount || 1, repeatEnd: !!d.repeatEnd,
     });
   });
   c.on(ControlEvent.ERROR, e => console.error('erro:', e?.info || e?.message || e));
