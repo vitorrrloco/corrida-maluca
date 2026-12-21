@@ -32,6 +32,7 @@ aside{width:min(100vw - 32px,440px);display:grid;gap:18px;align-content:start}
 h1{font-size:32px;line-height:1.05;margin:0}h2{font-size:20px;line-height:1.2;margin:0 0 8px}
 p{margin:0}section{display:grid;gap:10px}
 label{display:grid;gap:4px}label.ck{display:flex;align-items:center;gap:10px;min-height:44px}
+input[type=range]{width:100%;accent-color:var(--sun)}
 input[type=checkbox]{width:24px;min-height:24px;accent-color:var(--sun);flex:none}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 #st{font-weight:700}
@@ -51,7 +52,11 @@ body.live #jogo{border-radius:0}
     <p>Use os botões para agir como um espectador. As rodadas recomeçam sozinhas.</p>
     <label>Seu nome no teste<input type="text" id="nome" value="Você" maxlength="20" autocomplete="off"></label>
     <label class="ck"><input type="checkbox" id="sim">Público de teste (pessoas inventadas)</label>
-    <label class="ck"><input type="checkbox" id="som">Som</label>
+    <button id="bSom">Testar som</button>
+    <p id="somSt" role="status">O som começa depois do primeiro toque.</p>
+    <label class="ck"><input type="checkbox" id="mus" checked>Música</label>
+    <label>Volume da música<input type="range" id="vol" min="0" max="100" value="60"></label>
+    <label class="ck"><input type="checkbox" id="som" checked>Efeitos sonoros</label>
   </section>
   <section>
     <h2>Ligar na live</h2>
@@ -230,8 +235,88 @@ $('bLive').onclick=()=>live(true);
 let tapT=0;cv.addEventListener('pointerup',()=>{const n=Date.now();if(n-tapT<350)live(false);tapT=n});
 addEventListener('keydown',e=>{if(e.key.toLowerCase()==='h'&&e.target.tagName!=='INPUT')live(!document.body.classList.contains('live'))});
 addEventListener('resize',()=>medir());
-let ac;
-$('som').onchange=e=>{if(e.target.checked){ac??=new AudioContext();ac.resume();beep(660,.1)}};
+/* ---------- música original, tocada nota por nota ---------- */
+let ac,mix,ruido,prox=0,passo=0;
+const mid=n=>440*2**((n-69)/12);
+// um acorde por compasso [baixo, 3 notas] e oito notas de melodia por compasso (0 = pausa)
+const AC={C:[36,60,64,67],Am:[33,60,64,69],F:[41,60,65,69],G:[43,59,62,67],Em:[40,59,64,67],Dm:[38,62,65,69]};
+const HARM='C Am F G C Em F G F G Em Am Dm G C G'.split(' ');
+const MEL=[
+ [76,0,79,76,0,72,74,0],[76,0,72,69,0,72,0,0],[77,0,81,79,77,0,76,77],[74,0,0,71,74,0,79,0],
+ [84,0,79,76,0,79,81,0],[83,0,79,76,0,71,0,0],[72,74,77,0,81,0,79,77],[79,0,74,0,71,0,0,0],
+ [81,0,81,84,0,81,77,0],[79,0,79,83,0,79,74,0],[76,79,0,83,0,79,76,0],[81,0,0,76,72,0,69,0],
+ [74,0,77,81,0,77,74,0],[79,77,74,0,71,0,74,0],[72,0,76,79,84,0,79,0],[84,0,0,0,79,0,74,0]];
+// Um áudio mudo em repetição faz o iPhone tratar o jogo como tocador de música,
+// e assim o som sai mesmo com a chave do silencioso ligada.
+let mudo;
+function destrava(){
+  if(!mudo){
+    const n=8000,b=new DataView(new ArrayBuffer(44+n)),w=(p,t)=>[...t].forEach((c,i)=>b.setUint8(p+i,c.charCodeAt(0)));
+    w(0,'RIFF');b.setUint32(4,36+n,true);w(8,'WAVEfmt ');b.setUint32(16,16,true);b.setUint16(20,1,true);b.setUint16(22,1,true);
+    b.setUint32(24,8000,true);b.setUint32(28,8000,true);b.setUint16(32,1,true);b.setUint16(34,8,true);w(36,'data');b.setUint32(40,n,true);
+    for(let i=0;i<n;i++)b.setUint8(44+i,128);
+    mudo=new Audio(URL.createObjectURL(new Blob([b],{type:'audio/wav'})));mudo.loop=true;mudo.setAttribute('playsinline','');
+  }
+  if(mudo.paused)mudo.play().catch(()=>{});
+}
+const somSt=()=>{$('somSt').textContent=!ac?'O som começa depois do primeiro toque.':ac.state==='running'?'Som ligado. Se não ouvir, aumente o volume do iPhone.':'O aparelho bloqueou o som. Toque em Testar som de novo.'};
+function ligaSom(){
+  destrava();
+  if(!ac){
+    try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{} // iPhone no silencioso
+    ac=new (window.AudioContext||window.webkitAudioContext)();
+    const lim=ac.createDynamicsCompressor();lim.connect(ac.destination);
+    mix=ac.createGain();mix.connect(lim);volume();
+    ruido=ac.createBuffer(1,ac.sampleRate*.2,ac.sampleRate);
+    const d=ruido.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
+    setInterval(toca,30);
+  }
+  if(ac.state!=='running')ac.resume().then(somSt,somSt);
+  setTimeout(somSt,600);
+}
+const volume=()=>{if(mix)mix.gain.setTargetAtTime($('mus').checked?$('vol').value/100*2.2:0,ac.currentTime,.05)};
+function nota(n,t,d,tipo,v){
+  const o=ac.createOscillator(),e=ac.createGain();
+  o.type=tipo;o.frequency.value=mid(n);
+  e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(v,t+.008);e.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(e).connect(mix);o.start(t);o.stop(t+d+.02);
+}
+function bumbo(t){
+  const o=ac.createOscillator(),e=ac.createGain();
+  o.frequency.setValueAtTime(140,t);o.frequency.exponentialRampToValueAtTime(45,t+.1);
+  e.gain.setValueAtTime(.4,t);e.gain.exponentialRampToValueAtTime(.001,t+.16);
+  o.connect(e).connect(mix);o.start(t);o.stop(t+.18);
+}
+function chiado(t,v,d,hz){
+  const b=ac.createBufferSource(),f=ac.createBiquadFilter(),e=ac.createGain();
+  b.buffer=ruido;f.type='highpass';f.frequency.value=hz;
+  e.gain.setValueAtTime(v,t);e.gain.exponentialRampToValueAtTime(.001,t+d);
+  b.connect(f).connect(e).connect(mix);b.start(t);b.stop(t+d);
+}
+function toca(){
+  if(ac.state!=='running'||!$('mus').checked)return;
+  if(prox<ac.currentTime)prox=ac.currentTime+.06;
+  while(prox<ac.currentTime+.18){
+    const corrida=phase==='race',reta=corrida&&(frente()[0]?.p??0)>.8;
+    const bpm=reta?164:corrida?138:112,col=60/bpm/2,t=prox;
+    const c=passo>>3&15,i=passo&7,tom=[0,2,-3,4][(round-1)%4],[baixo,...ac3]=AC[HARM[c]];
+    const m=MEL[c][i];
+    if(m){nota(m+tom,t,col*1.7,'square',.075);if(!corrida)nota(m+tom+12,t,col*2.5,'sine',.05)}
+    if(i%2===0)nota(baixo+tom+(i%4?12:0),t,col*1.5,'triangle',.26);
+    nota(ac3[i%3]+tom,t,col*.9,'triangle',.07);
+    if(corrida){
+      if(i%4===0)bumbo(t);
+      if(i%4===2)chiado(t,.16,.11,1800);
+      chiado(t,i%2?.05:.03,.04,7000);
+    }else if(i===0||i===4)chiado(t,.03,.05,7000);
+    prox+=col;passo=(passo+1)%128;
+  }
+}
+$('mus').onchange=()=>{ligaSom();volume()};
+$('vol').oninput=volume;
+for(const e of['click','touchend'])document.addEventListener(e,ligaSom);
+$('bSom').onclick=()=>{$('mus').checked=true;$('vol').value=100;ligaSom();volume();const t=ac.currentTime+.1;[72,76,79,84].forEach((n,i)=>nota(n,t+i*.16,.4,'square',.2))}; // o iPhone só libera som depois de um toque
+document.addEventListener('visibilitychange',()=>{if(ac&&!document.hidden)ligaSom()});
 function beep(f,d){
   if(!ac||!$('som').checked)return;
   const o=ac.createOscillator(),v=ac.createGain(),t=ac.currentTime;
