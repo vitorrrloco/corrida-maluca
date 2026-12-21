@@ -38,6 +38,8 @@ async function start() {
   const c = new TikTokLiveConnection(USER, { processInitialData: false, ...(KEY && { signApiKey: KEY }) });
   c.on(WebcastEvent.CHAT, d => send('chat', { ...person(d), comment: d.comment || d.content || '' }));
   c.on(WebcastEvent.LIKE, d => send('like', { ...person(d), likeCount: d.likeCount || d.count || 1 }));
+  if (WebcastEvent.FOLLOW) c.on(WebcastEvent.FOLLOW, d => send('follow', person(d)));
+  if (WebcastEvent.SHARE) c.on(WebcastEvent.SHARE, d => send('share', person(d)));
   c.on(WebcastEvent.GIFT, d => {
     const g = d.giftDetails || d.gift || {};
     send('gift', {
