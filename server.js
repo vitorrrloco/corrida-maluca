@@ -13,7 +13,14 @@ const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
 
 const clients = new Set();
 let status = 'Abrindo o servidor...';
-const send = (event, data) => { const m = `data: ${JSON.stringify({ event, data })}\n\n`; for (const c of clients) c.write(m); };
+// Diagnóstico em /estado: só contagens, nomes de campos e erros, nada de dados pessoais.
+const diag = { desde: new Date().toISOString(), eventos: {}, campos: {}, erros: [] };
+const erro = (onde, e) => {
+  const t = `${new Date().toISOString().slice(11, 19)} ${onde}: ${e?.name || ''} ${e?.info || e?.message || e}`.slice(0, 300);
+  console.error(t); diag.erros.push(t); if (diag.erros.length > 15) diag.erros.shift();
+};
+const json = o => JSON.stringify(o, (k, x) => typeof x === 'bigint' ? String(x) : x); // números gigantes derrubam o JSON comum
+const send = (event, data) => { const m = `data: ${json({ event, data })}\n\n`; for (const c of clients) c.write(m); };
 const say = t => { status = t; console.log(t); send('status', { text: t }); };
 
 // Os nomes dos campos mudam entre versões, então procuro em vez de confiar em um caminho só.
@@ -30,7 +37,7 @@ function primeira(v, ok, fundo = 3) {
   if (v && typeof v === 'object' && fundo > 0) for (const x of Object.values(v)) { const d = primeira(x, ok, fundo - 1); if (d !== undefined) return d; }
 }
 const ehFoto = v => typeof v === 'string' && v.startsWith('https://');
-const ehPreco = v => Number(v) > 0;
+const ehPreco = v => /^(number|string|bigint)$/.test(typeof v) && Number(v) > 0;
 const person = d => {
   const u = d.user || {};
   return {
@@ -52,20 +59,26 @@ async function start() {
   busy = true;
   say(`Procurando a live de @${USER}...`);
   const c = new TikTokLiveConnection(USER, { processInitialData: false, ...(KEY && { signApiKey: KEY }) });
-  c.on(WebcastEvent.CHAT, d => send('chat', { ...person(d), comment: d.comment || d.content || '' }));
-  c.on(WebcastEvent.LIKE, d => send('like', { ...person(d), likeCount: d.likeCount || d.count || 1 }));
-  if (WebcastEvent.FOLLOW) c.on(WebcastEvent.FOLLOW, d => send('follow', person(d)));
-  if (WebcastEvent.SHARE) c.on(WebcastEvent.SHARE, d => send('share', person(d)));
-  c.on(WebcastEvent.GIFT, d => {
+  // um evento com formato inesperado vira erro anotado, sem derrubar o servidor
+  const ouvir = (nome, tipo, f) => tipo && c.on(tipo, d => {
+    diag.eventos[nome] = (diag.eventos[nome] || 0) + 1;
+    diag.campos[nome] ??= { evento: Object.keys(d || {}), usuario: Object.keys(d?.user || {}) };
+    try { f(d); } catch (e) { erro(nome, e); }
+  });
+  ouvir('chat', WebcastEvent.CHAT, d => send('chat', { ...person(d), comment: d.comment || d.content || '' }));
+  ouvir('like', WebcastEvent.LIKE, d => send('like', { ...person(d), likeCount: Number(d.likeCount || d.count || 1) }));
+  ouvir('follow', WebcastEvent.FOLLOW, d => send('follow', person(d)));
+  ouvir('share', WebcastEvent.SHARE, d => send('share', person(d)));
+  ouvir('gift', WebcastEvent.GIFT, d => {
     const g = d.giftDetails || d.gift || {};
     if (!avisou) { avisou = true; const p = person(d); console.log('primeiro presente:', g.giftName || g.name, '| moedas:', acha(g, /^diamond_?count$/i, ehPreco) ?? 'não achei', '| foto:', p.profilePictureUrl ? 'ok' : 'não achei'); }
     send('gift', {
       ...person(d), giftId: String(d.giftId || ''), groupId: String(d.groupId || ''),
-      giftName: g.giftName || g.name || 'presente', giftType: g.giftType ?? g.type,
-      diamondCount: Number(acha(g, /^diamond_?count$/i, ehPreco) || 0) || 1, repeatCount: d.repeatCount || 1, repeatEnd: !!d.repeatEnd,
+      giftName: g.giftName || g.name || 'presente', giftType: Number(g.giftType ?? g.type ?? 0),
+      diamondCount: Number(acha(g, /^diamond_?count$/i, ehPreco) || 0) || 1, repeatCount: Number(d.repeatCount || 1), repeatEnd: !!d.repeatEnd,
     });
   });
-  c.on(ControlEvent.ERROR, e => console.error('erro:', e?.info || e?.message || e));
+  c.on(ControlEvent.ERROR, e => erro('conexão', e));
   c.on(ControlEvent.DISCONNECTED, () => {
     if (live !== c) return;
     live = null; say('A live caiu ou terminou. Vou tentar de novo.'); later(RETRY / 4);
@@ -74,7 +87,7 @@ async function start() {
     await c.connect();
     live = c; say(`Conectado à live de @${USER}`);
   } catch (e) {
-    console.error(e?.message || e);
+    erro('ao conectar', e);
     say(/offline|online/i.test(`${e?.name} ${e?.message}`)
       ? 'A live ainda não começou. Tento de novo em 1 minuto.'
       : 'Não consegui ler a live. Tento de novo em 1 minuto.');
@@ -85,6 +98,7 @@ async function start() {
 http.createServer((req, res) => {
   const path = req.url.split('?')[0];
   if (path === '/') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }).end(page);
+  if (path === '/estado') return res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(json({ status, telasAbertas: clients.size, ...diag }));
   if (path === '/ping') return res.writeHead(204).end();
   if (path === '/eventos') {
     if (clients.size >= 20) return res.writeHead(503).end();
@@ -98,4 +112,5 @@ http.createServer((req, res) => {
   res.writeHead(404).end();
 }).listen(PORT, () => console.log('Jogo aberto na porta', PORT));
 setInterval(() => { for (const c of clients) c.write(': oi\n\n'); }, 20000);
-process.on('unhandledRejection', e => console.error('erro:', e?.message || e));
+process.on('unhandledRejection', e => erro('promessa', e));
+process.on('uncaughtException', e => erro('geral', e));
