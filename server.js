@@ -8,8 +8,11 @@ const USER = (process.env.TIKTOK_USER || '').trim().replace(/^@/, '');
 const KEY = (process.env.EULER_KEY || '').trim();
 const PORT = process.env.PORT || 3000;
 const RETRY = Number(process.env.RETRY_MS) || 60000;
-const page = readFileSync(new URL('./index.html', import.meta.url), 'utf8')
-  .replace('<html lang="pt-BR">', '<html lang="pt-BR" data-srv="1">');
+const abre = f => {
+  try { return readFileSync(new URL('./' + f, import.meta.url), 'utf8').replace('<html lang="pt-BR">', '<html lang="pt-BR" data-srv="1">'); }
+  catch { return `Falta o arquivo ${f} no GitHub`; }
+};
+const paginas = { '/': abre('index.html'), '/limpeza': abre('limpeza.html'), '/cravos': abre('cravos.html') };
 
 const clients = new Set();
 let status = 'Abrindo o servidor...';
@@ -48,6 +51,22 @@ const person = d => {
 };
 let avisou = false;
 
+// Lista de presentes da conta, com nome, preço e a imagem que o próprio TikTok fornece.
+let listaPresentes = [], buscouEm = 0;
+async function buscaPresentes(c) {
+  if (listaPresentes.length || Date.now() - buscouEm < 300000) return;
+  buscouEm = Date.now();
+  try {
+    const r = await c.fetchAvailableGifts();
+    const l = Array.isArray(r) ? r : Object.values(r || {}).find(Array.isArray) || Object.values(r?.data || {}).find(Array.isArray) || [];
+    listaPresentes = l.map(g => ({ nome: String(g.name || g.giftName || ''), moedas: Number(g.diamond_count ?? g.diamondCount ?? 0), img: acha(g, /^(image|icon|giftImage)$/i, ehFoto) }))
+      .filter(g => g.nome && g.moedas > 0 && g.moedas <= 1000 && g.img);
+    diag.presentes = listaPresentes.map(g => `${g.nome} (${g.moedas})`);
+    if (listaPresentes.length) send('presentes', listaPresentes);
+    else erro('presentes', `lista vazia; campos: ${Object.keys(l[0] || r || {}).slice(0, 25)}`);
+  } catch (e) { erro('presentes', e); }
+}
+
 let live = null, timer = null, busy = false;
 const later = ms => { clearTimeout(timer); timer = setTimeout(start, ms); };
 
@@ -75,7 +94,7 @@ async function start() {
     send('gift', {
       ...person(d), giftId: String(d.giftId || ''), groupId: String(d.groupId || ''),
       giftName: g.giftName || g.name || 'presente', giftType: Number(g.giftType ?? g.type ?? 0),
-      diamondCount: Number(acha(g, /^diamond_?count$/i, ehPreco) || 0) || 1, repeatCount: Number(d.repeatCount || 1), repeatEnd: !!d.repeatEnd,
+      diamondCount: Number(acha(g, /^diamond_?count$/i, ehPreco) || 0) || 1, repeatCount: Number(d.repeatCount || 1), repeatEnd: !!d.repeatEnd, giftImg: acha(g, /^(image|icon|giftImage)$/i, ehFoto),
     });
   });
   c.on(ControlEvent.ERROR, e => erro('conexão', e));
@@ -83,9 +102,10 @@ async function start() {
     if (live !== c) return;
     live = null; say('A live caiu ou terminou. Vou tentar de novo.'); later(RETRY / 4);
   });
+  buscaPresentes(c);
   try {
     await c.connect();
-    live = c; say(`Conectado à live de @${USER}`);
+    live = c; say(`Conectado à live de @${USER}`); buscaPresentes(c);
   } catch (e) {
     erro('ao conectar', e);
     say(/offline|online/i.test(`${e?.name} ${e?.message}`)
@@ -97,7 +117,7 @@ async function start() {
 
 http.createServer((req, res) => {
   const path = req.url.split('?')[0];
-  if (path === '/') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }).end(page);
+  if (paginas[path]) return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache' }).end(paginas[path]);
   if (path === '/estado') return res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }).end(json({ status, telasAbertas: clients.size, ...diag }));
   if (path === '/ping') return res.writeHead(204).end();
   if (path === '/eventos') {
@@ -105,6 +125,7 @@ http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' });
     clients.add(res);
     res.write(`data: ${JSON.stringify({ event: 'status', data: { text: status } })}\n\n`);
+    if (listaPresentes.length) res.write(`data: ${json({ event: 'presentes', data: listaPresentes })}\n\n`);
     req.on('close', () => clients.delete(res));
     if (!live && !busy) start();
     return;
