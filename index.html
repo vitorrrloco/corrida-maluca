@@ -18,7 +18,8 @@ button,input{font:inherit;min-height:44px;border-radius:12px;border:0}
 button{background:var(--deep);color:var(--ink);font-weight:700;padding:6px 14px;cursor:pointer}
 button:active{transform:translateY(2px)}
 :focus-visible{outline:3px solid var(--sun);outline-offset:2px}
-input[type=text],input[type=number]{width:100%;background:var(--ink);color:#3a0a1e;padding:6px 12px;font-size:16px}
+input[type=file]{padding:8px 0;width:100%;color:var(--ink)}
+input[type=text],input[type=number],select{font:inherit;min-height:44px;border:0;border-radius:12px;width:100%;background:var(--ink);color:#3a0a1e;padding:6px 12px;font-size:16px}
 </style>
 </head>
 <body>
@@ -59,6 +60,12 @@ body.live #jogo{border-radius:0}
     <button id="bSom">Testar som</button>
     <p id="somSt" role="status">O som começa depois do primeiro toque.</p>
     <label class="ck"><input type="checkbox" id="mus" checked>Música</label>
+    <label>Estilo da música<select id="est">
+      <option value="vario">Variado: troca a cada corrida</option><option value="lofi">Tranquila</option><option value="bossa">Bossa</option><option value="forro">Forrozinho</option><option value="game">Videogame (a antiga)</option><option value="minhas">Minhas músicas</option>
+    </select></label>
+    <label>Adicionar minhas músicas (arquivos de áudio)<input type="file" id="arq" accept="audio/*,.mp3,.m4a,.wav" multiple></label>
+    <p id="faixas"></p>
+    <button id="bLimpa" hidden>Remover minhas músicas</button>
     <label>Volume da música<input type="range" id="vol" min="0" max="100" value="60"></label>
     <label class="ck"><input type="checkbox" id="som" checked>Efeitos sonoros</label>
   </section>
@@ -123,18 +130,25 @@ function retrato(n){ // desenho simples, só para o público de teste
   return retratos[n]=c.toDataURL();
 }
 const PRES=[
- {ic:'rosa',nome:'Rosa',moedas:1,ef:'Turbo',re:/^(rose|rosa)$/},
- {ic:'dedos',nome:'Coração',moedas:5,ef:'Escudo',re:/finger|dedo/},
- {ic:'perf',nome:'Perfume',moedas:20,ef:'Nuvem',re:/perfume/},
- {ic:'rosq',nome:'Rosquinha',moedas:30,ef:'Gigante',re:/do(ugh)?nut|rosquinha/},
- {ic:'maos',nome:'Mãos',moedas:100,ef:'Foguete',re:/hand heart|maos/}
+ {ic:'rosa',nome:'Rosa',moedas:1,ef:'Turbo',d:'3 segundos de turbo',re:/^(rose|rosa)$/},
+ {ic:'dedos',nome:'Coração',moedas:5,ef:'Turbo + escudo',d:'turbo longo e escudo que rebate',re:/finger|dedo/},
+ {ic:'perf',nome:'Perfume',moedas:20,ef:'Turbo + nuvem',d:'turbo e nuvem em quem está na frente',re:/perfume/},
+ {ic:'rosq',nome:'Rosquinha',moedas:30,ef:'Gigante',d:'gigante, atropela os vizinhos',re:/do(ugh)?nut|rosquinha/},
+ {ic:'maos',nome:'Mãos',moedas:100,ef:'Foguete x2',d:'foguete e pontos em dobro',re:/hand heart|maos/}
 ];
 const FAIXA=[1,5,20,30,99];
 // vale o preço; o nome só decide quando o TikTok não informa o preço
 const qual=(moedas,nome)=>{if(moedas>1)return PRES[FAIXA.findLastIndex(f=>moedas>=f)];const n=plain(nome);return PRES.slice(1).find(p=>p.re.test(n))||PRES[0]};
 const itens=()=>{const t=['calda','estrela','caixa'].sort(()=>Math.random()-.5);return[[.18,.32],[.42,.58],[.68,.84]].map(([a,b],i)=>({p:rnd(a,b),t:t[i],ok:false}))};
-const mk=(lane,u)=>({lane,kind:(lane*3+round)%8,id:u?.id??null,name:u?.name??BOTS[lane],img:u?.img??null,bot:!u,p:0,turbo:u?.turbo??0,shield:u?.shield??0,big:u?.big??0,rocket:u?.rocket??0,nuvem:u?.nuvem??0,nevoa:0,push:0,slow:0,imm:0,cool:0,atk:0,seed:Math.random()*99,place:0,itens:itens()});
+const mk=(lane,u)=>({lane,kind:(lane*3+round)%8,id:u?.id??null,name:u?.name??BOTS[lane],img:u?.img??null,bot:!u,p:0,turbo:u?.turbo??0,shield:u?.shield??0,big:u?.big??0,rocket:u?.rocket??0,nuvem:u?.nuvem??0,dobro:!!u?.dobro,nevoa:0,push:0,slow:0,imm:0,cool:0,atk:0,seed:Math.random()*99,place:0,itens:itens()});
 function grid(){
+  // quem tem presente guardado entra primeiro, com tudo o que sobrou
+  for(const g of[...saldo.values()].reverse()){
+    const i=queue.findIndex(q=>q.id===g.id),q=i<0?{id:g.id,name:g.name,img:g.img}:queue.splice(i,1)[0];
+    for(const k of PODER)q[k]=(q[k]||0)+(g[k]||0);
+    q.dobro=q.dobro||g.dobro;queue.unshift(q);
+  }
+  saldo.clear();
   // fila primeiro; depois quem correu e continua ativo; robôs completam
   const agora=Date.now(),fica=racers.filter(r=>!r.bot&&agora-(ativo.get(r.id)||0)<120000).map(({id,name,img})=>({id,name,img}));
   const todos=[...queue,...fica.filter(f=>!queue.some(q=>q.id===f.id))];
@@ -169,7 +183,11 @@ const protegido=b=>b.shield>0||b.big>0||b.rocket>0;
 function acerta({a,b}){
   if(b.place)return;
   b.imm=5;
-  if(protegido(b)){b.shield=0;toast(`${b.name} se defendeu de ${a.name}`);return}
+  if(protegido(b)){
+    if(b.shield>0&&!protegido(a)&&!a.place){a.slow=1.2;a.imm=5;toast(`${b.name} rebateu a torta em ${a.name}`)}
+    else toast(`${b.name} se defendeu de ${a.name}`);
+    return;
+  }
   b.slow=1.2;toast(`${a.name} acertou uma torta em ${b.name}`);beep(180,.2);
 }
 
@@ -195,22 +213,27 @@ function like(u,n){
 const follow=u=>{vivo(u);enter(u,'seguiu e entrou')};
 const share=u=>{vivo(u);enter(u,'compartilhou e entrou')};
 let avisos=[];
+const saldo=new Map(),PODER=['turbo','shield','big','rocket','nuvem'];
+function guarda(u){let g=saldo.get(u.id);if(!g)saldo.set(u.id,g={id:u.id,name:u.name,img:u.img});return g}
 function gift(u,n,coins,name){
-  vivo(u);const p=qual(coins,name),r=enter(u),soma=(k,v,max)=>r[k]=Math.min(max,(r[k]||0)+v*n);
-  if(p.ic==='rosa')soma('turbo',2.5,8);
-  else if(p.ic==='dedos')soma('shield',12,24);
-  else if(p.ic==='perf')soma('nuvem',1,3);
-  else if(p.ic==='rosq')soma('big',8,16);
-  else soma('rocket',3.5,7);
+  vivo(u);const p=qual(coins,name);let r=enter(u);
+  // chegou tarde demais para usar agora: fica guardado para a próxima corrida
+  if('p'in r&&(r.place||r.p>.88||phase==='podium'||phase==='campeao')){r=guarda(u);toast(`Presente de ${u.name} guardado para a próxima`)}
+  const soma=(k,v,max)=>r[k]=Math.min(max,(r[k]||0)+v*n);
+  if(p.ic==='rosa')soma('turbo',3,24);
+  else if(p.ic==='dedos'){soma('turbo',10,30);soma('shield',18,54)}
+  else if(p.ic==='perf'){soma('turbo',12,36);soma('nuvem',1,3)}
+  else if(p.ic==='rosq')soma('big',13,39);
+  else{soma('rocket',6,18);r.dobro=true}
   const igual=avisos.find(a=>a.id===u.id&&a.p===p);
   if(igual){igual.n+=n;igual.t=Math.max(igual.t,2)}
   else{avisos.push({id:u.id,nome:u.name,p,n,t:3});if(avisos.length>6)avisos.splice(1,1)}
   beep(880,.18);
 }
-// a nuvem atrasa os três que estão na frente de quem mandou o perfume
+// a nuvem atrasa até cinco que estão na frente; se quem mandou lidera, pega os mais próximos
 function nuvem(r){
-  const alvos=frente().filter(x=>x!==r&&x.imm<=0).slice(0,3);if(!alvos.length)return false;
-  for(const b of alvos){b.imm=5;if(protegido(b)){b.shield=0;continue}b.slow=1.6;b.nevoa=1.6}
+  const alvos=(l=>{const f=l.filter(x=>x.p>r.p);return(f.length?f:l).slice(0,5)})(frente().filter(x=>x!==r&&x.imm<=0));if(!alvos.length)return false;
+  for(const b of alvos){b.imm=5;if(protegido(b))continue;b.slow=2.4;b.nevoa=2.4}
   toast(`A nuvem de ${r.name} pegou ${alvos.length===1?alvos[0].name:'os líderes'}`);beep(240,.3);return true;
 }
 
@@ -272,7 +295,7 @@ let tapT=0;cv.addEventListener('pointerup',()=>{const n=Date.now();if(n-tapT<350
 addEventListener('keydown',e=>{if(e.key.toLowerCase()==='h'&&e.target.tagName!=='INPUT')live(!document.body.classList.contains('live'))});
 addEventListener('resize',()=>medir());
 /* ---------- música original, tocada nota por nota ---------- */
-let ac,mix,ruido,prox=0,passo=0;
+let ac,mix,macio,ruido,prox=0,passo=0;
 const mid=n=>440*2**((n-69)/12);
 // um acorde por compasso [baixo, 3 notas] e oito notas de melodia por compasso (0 = pausa)
 const AC={C:[36,60,64,67],Am:[33,60,64,69],F:[41,60,65,69],G:[43,59,62,67],Em:[40,59,64,67],Dm:[38,62,65,69]};
@@ -303,24 +326,27 @@ function ligaSom(){
     ac=new (window.AudioContext||window.webkitAudioContext)();
     const lim=ac.createDynamicsCompressor();lim.connect(ac.destination);
     mix=ac.createGain();mix.connect(lim);volume();
+    macio=ac.createBiquadFilter();macio.type='lowpass';macio.frequency.value=2100;macio.connect(mix); // tira o som estridente
+    const eco=ac.createDelay(1),volta=ac.createGain(),env=ac.createGain();eco.delayTime.value=.33;volta.gain.value=.28;env.gain.value=.22;
+    macio.connect(env).connect(eco);eco.connect(volta).connect(eco);eco.connect(mix);
     ruido=ac.createBuffer(1,ac.sampleRate*.2,ac.sampleRate);
     const d=ruido.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;
     setInterval(toca,30);
   }
   if(ac.state!=='running')ac.resume().then(somSt,somSt);
-  setTimeout(somSt,600);
+  setTimeout(somSt,600);tocaFaixa();
 }
 const volume=()=>{if(mix)mix.gain.setTargetAtTime($('mus').checked?$('vol').value/100*2.2:0,ac.currentTime,.05)};
-function nota(n,t,d,tipo,v){
+function nota(n,t,d,tipo,v,sai=mix,ataque=.008){
   const o=ac.createOscillator(),e=ac.createGain();
   o.type=tipo;o.frequency.value=mid(n);
-  e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(v,t+.008);e.gain.exponentialRampToValueAtTime(.001,t+d);
-  o.connect(e).connect(mix);o.start(t);o.stop(t+d+.02);
+  e.gain.setValueAtTime(0,t);e.gain.linearRampToValueAtTime(v,t+ataque);e.gain.exponentialRampToValueAtTime(.001,t+d);
+  o.connect(e).connect(sai);o.start(t);o.stop(t+d+.02);
 }
-function bumbo(t){
+function bumbo(t,f=1){
   const o=ac.createOscillator(),e=ac.createGain();
   o.frequency.setValueAtTime(140,t);o.frequency.exponentialRampToValueAtTime(45,t+.1);
-  e.gain.setValueAtTime(.4,t);e.gain.exponentialRampToValueAtTime(.001,t+.16);
+  e.gain.setValueAtTime(.4*f,t);e.gain.exponentialRampToValueAtTime(.001,t+.16);
   o.connect(e).connect(mix);o.start(t);o.stop(t+.18);
 }
 function chiado(t,v,d,hz){
@@ -329,8 +355,70 @@ function chiado(t,v,d,hz){
   e.gain.setValueAtTime(v,t);e.gain.exponentialRampToValueAtTime(.001,t+d);
   b.connect(f).connect(e).connect(mix);b.start(t);b.stop(t+d);
 }
+/* estilos suaves: a melodia é sorteada e muda a cada 8 compassos, para não enjoar */
+const TIPO={M:[0,4,7,11],m:[0,3,7,10],d:[0,4,7,10],T:[0,4,7,12]};
+const EST={
+ lofi:{bpm:80,seq:[[[2,'m'],[7,'d'],[0,'M'],[9,'m']],[[5,'M'],[4,'m'],[2,'m'],[0,'M']],[[0,'M'],[9,'m'],[5,'M'],[7,'d']]],ac:[0,10],bx:[0,7,10],bb:[0,10],cx:[4,12],ch:[0,2,4,6,8,10,12,14],mel:.26,swing:.2,som:'sine',dur:7},
+ bossa:{bpm:68,seq:[[[0,'M'],[9,'m'],[2,'m'],[7,'d']],[[0,'M'],[2,'d'],[2,'m'],[7,'d']],[[5,'M'],[4,'m'],[2,'m'],[7,'d']]],ac:[0,3,6,10,13],bx:[0,6,8,14],bb:[0,8],cx:[0,3,6,10,13],ch:[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],mel:.3,swing:0,som:'triangle',dur:2.5},
+ forro:{bpm:98,seq:[[[0,'T'],[5,'T'],[0,'T'],[7,'d']],[[0,'T'],[7,'d'],[5,'T'],[0,'T']],[[9,'m'],[5,'T'],[7,'d'],[0,'T']]],ac:[2,6,10,14],bx:[0,3,8,11],bb:[0,3,8,11],cx:[6,14],ch:[0,2,3,4,6,7,8,10,11,12,14,15],mel:.42,swing:0,som:'triangle',dur:1.6}
+};
+const PENTA=[0,2,4,7,9];
+let comp=null;
+function compoe(e){
+  const motivo=()=>{let g=3+(Math.random()*4|0);return Array.from({length:32},(_,i)=>{if(i%2||Math.random()>e.mel*(i%8===0?2:1.4))return null;g=clamp(g+(Math.random()*5|0)-2,0,9);return g})};
+  const A=motivo(),B=motivo();
+  comp={e,seq:pick(e.seq),mel:[...A,...A,...B,...A],tom:pick([-3,0,2,4]),i:0};
+}
+function suave(nome){
+  const e=EST[nome];if(comp?.e!==e||comp.i>=128)compoe(e);
+  const i=comp.i++,st=i%16,[raiz,tp]=comp.seq[(i>>4)%4],corrida=phase==='race',reta=corrida&&(frente()[0]?.p??0)>.8;
+  const col=60/(e.bpm*(reta?1.08:1))/4,t=prox+(st%2?col*e.swing:0),base=48+comp.tom+raiz,ac4=TIPO[tp].map(x=>{let n=base+x;while(n<55)n+=12;while(n>69)n-=12;return n});
+  if(e.ac.includes(st))ac4.forEach((n,k)=>nota(n,t+k*.012,col*e.dur,'triangle',.075,macio,.02));
+  if(e.bx.includes(st)){let n=base-12+(st%8===6||st===14?7:0);while(n<34)n+=12;nota(n,t,col*3.2,'sine',.24,macio,.015)}
+  const m=comp.mel[i];
+  if(m!=null)nota(72+comp.tom+PENTA[m%5]+(m>4?12:0)-(m>7?12:0),t,col*(e.dur>3?6:3.2),e.som,.085,macio,.02);
+  if(corrida){
+    if(e.bb.includes(st))bumbo(t,.5);
+    if(e.cx.includes(st))chiado(t,.05,.09,1500);
+    if(e.ch.includes(st))chiado(t,st%4?.012:.022,.035,8000);
+  }
+  prox+=col;
+}
+
+/* músicas do próprio usuário, guardadas só neste aparelho */
+let lista=[],atual=-1,faixa=null,fonte=null;
+const banco=(modo,f)=>new Promise((ok,no)=>{const q=indexedDB.open('doces',1);q.onupgradeneeded=()=>q.result.createObjectStore('m',{autoIncrement:true});q.onerror=()=>no(q.error);q.onsuccess=()=>{const t=q.result.transaction('m',modo),x=f(t.objectStore('m'));t.oncomplete=()=>ok(x?.result);t.onerror=()=>no(t.error)}});
+function mostraFaixas(){$('faixas').textContent=lista.length?`${lista.length} ${lista.length>1?'músicas suas':'música sua'}: ${lista.map(f=>f.name).join(', ')}`:'Use só músicas que você pode transmitir.';$('bLimpa').hidden=!lista.length}
+function tocaFaixa(muda){
+  if(!ac)return;
+  if(estilo()!=='minhas'||!$('mus').checked||!lista.length){faixa?.pause();return}
+  if(!faixa){faixa=new Audio();faixa.setAttribute('playsinline','');fonte=ac.createMediaElementSource(faixa);fonte.connect(mix);let erros=0;faixa.onplaying=()=>erros=0;faixa.onended=()=>tocaFaixa(true);faixa.onerror=()=>{if(++erros<lista.length)tocaFaixa(true);else $('faixas').textContent='Não consegui tocar esses arquivos. Tente em MP3.'}}
+  if(muda||atual<0){atual=(atual+1)%lista.length;if(faixa.src)URL.revokeObjectURL(faixa.src);faixa.src=URL.createObjectURL(lista[atual])}
+  if(faixa.paused)faixa.play().catch(()=>{});
+}
+$('arq').onchange=async e=>{
+  const novas=[...e.target.files];if(!novas.length)return;
+  lista.push(...novas);$('est').value='minhas';mudaEstilo();mostraFaixas();
+  try{for(const f of novas){const b=await f.arrayBuffer();await banco('readwrite',m=>m.add({name:f.name,type:f.type,b}))}}catch{$('faixas').textContent+=' (vai tocar agora, mas não coube guardar para a próxima vez)'}
+};
+$('bLimpa').onclick=()=>{lista=[];atual=-1;faixa?.pause();banco('readwrite',m=>m.clear()).catch(()=>{});$('est').value='vario';mudaEstilo();mostraFaixas()};
+banco('readonly',m=>m.getAll()).then(x=>{lista=[...(x||[]).map(o=>new File([o.b],o.name,{type:o.type})),...lista];mostraFaixas()}).catch(mostraFaixas);
+const estilo=()=>$('est').value;
+function mudaEstilo(){cfg.mus=estilo();save('doces.cfg',cfg);comp=null;tocaFaixa()}
+if(cfg.mus)$('est').value=cfg.mus;
+if(!$('est').value)$('est').value='vario';
+$('est').onchange=()=>{ligaSom();mudaEstilo()};
+
 function toca(){
   if(ac.state!=='running'||!$('mus').checked)return;
+  let est=estilo();
+  if(est==='minhas'){if(lista.length)return;est='vario'}
+  if(est==='vario')est=['lofi','bossa','forro'][(round-1)%3];
+  if(est!=='game'){
+    if(prox<ac.currentTime)prox=ac.currentTime+.06;
+    while(prox<ac.currentTime+.2)suave(est);
+    return;
+  }
   if(prox<ac.currentTime)prox=ac.currentTime+.06;
   while(prox<ac.currentTime+.18){
     const corrida=phase==='race',reta=corrida&&(frente()[0]?.p??0)>.8;
@@ -348,7 +436,7 @@ function toca(){
     prox+=col;passo=(passo+1)%128;
   }
 }
-$('mus').onchange=()=>{ligaSom();volume()};
+$('mus').onchange=()=>{ligaSom();volume();tocaFaixa()};
 $('vol').oninput=volume;
 for(const e of['click','touchend'])document.addEventListener(e,ligaSom);
 $('bSom').onclick=()=>{$('mus').checked=true;$('vol').value=100;ligaSom();volume();const t=ac.currentTime+.1;[72,76,79,84].forEach((n,i)=>nota(n,t+i*.16,.4,'square',.2))}; // o iPhone só libera som depois de um toque
@@ -376,7 +464,8 @@ function fim(){
   const ordem=[...podium,...frente()],x=etapa()===ETAPAS?2:1;
   ordem.forEach((r,i)=>{
     if(r.bot)return;
-    const pts=(PTS[i]||1)*x,c=camp[r.id]??={pts:0},f=perfil[r.id]??={xp:0};
+    if(PODER.some(k=>r[k]>=1)){const g=guarda(r);for(const k of PODER)g[k]=(g[k]||0)+r[k]} // sobra passa adiante
+    const pts=(PTS[i]||1)*x*(r.dobro?2:1),c=camp[r.id]??={pts:0},f=perfil[r.id]??={xp:0};
     c.pts+=pts;c.name=r.name;f.xp+=pts;
   });
   saveAll();phase='podium';left=9;confete();
@@ -393,7 +482,10 @@ function corre(dt){
     if(r.bot)v*=.94;
     if(r.turbo>0)v+=1.1;
     if(r.push>0)v+=.6;
-    if(r.big>0)v+=.8;
+    if(r.big>0){
+      v+=1.3;
+      for(const b of racers)if(Math.abs(b.lane-r.lane)===1&&!b.place&&b.imm<=0&&Math.abs(b.p-r.p)<.05&&r.p>.06&&!protegido(b)){b.slow=1.4;b.imm=5;toast(`${r.name} atropelou ${b.name}`);beep(150,.2)}
+    }
     if(r.rocket>0){v+=2.6;r.slow=0}
     if(r.nuvem>0&&r.p>.1&&nuvem(r))r.nuvem--;
     if(rain>0)v+=.5;
@@ -566,7 +658,7 @@ function draw(){
     const x=16+n*139,y=BOT+96,on=avisos[0]?.p===p;rr(g,x,y,132,122,18,on?'#ffd23f':'#6d1038');
     g.save();g.translate(x+34,y+36);g.scale(1.25,1.25);ICON[p.ic](0,0);g.restore();
     text(g,p.moedas,x+72,y+28,F(28),on?'#5a0d2e':'#ffd23f','left',54);text(g,p.moedas>1?'moedas':'moeda',x+72,y+50,F(16,700),on?'#5a0d2e':'#ffd9b8','left',54);
-    text(g,p.ef,x+66,y+78,F(23),on?'#5a0d2e':'#fff','center',122);text(g,p.nome,x+66,y+102,F(18,700),on?'#5a0d2e':'#ffd9b8','center',122);
+    text(g,p.ef,x+66,y+78,F(21),on?'#5a0d2e':'#fff','center',122);text(g,p.nome,x+66,y+102,F(18,700),on?'#5a0d2e':'#ffd9b8','center',122);
   });
   const Y=BOT+230,av=avisos[0];
   if(av){
@@ -576,7 +668,7 @@ function draw(){
     if(im){g.save();g.beginPath();g.arc(72,Y+50,36,0,TAU);g.clip();g.drawImage(im,36,Y+14,72,72);g.restore()}
     else text(g,[...av.nome][0]?.toUpperCase()||'?',72,Y+54,F(40),'#d81e5b','center');
     text(g,av.nome,128,Y+34,F(32),'#5a0d2e','left',400);
-    text(g,`mandou ${av.p.nome}${av.n>1?' x'+av.n:''} e ganhou ${av.p.ef}!`,128,Y+70,F(23,700),'#5a0d2e','left',440);
+    text(g,`${av.p.nome}${av.n>1?' x'+av.n:''}: ${av.p.d}`,128,Y+70,F(23,700),'#5a0d2e','left',440);
     g.translate(W-76,Y+48);g.scale(2.1,2.1);ICON[av.p.ic](0,0);g.restore();
   }else{
   toasts.forEach((t,i)=>{g.globalAlpha=Math.min(1,t.a);g.font=F(20,700);const w=Math.min(420,g.measureText(t.t).width+32);rr(g,16,Y+i*40,w,34,17,'#6d1038');text(g,t.t,32,Y+18+i*40,F(20,700),'#fff3e2','left',w-32);g.globalAlpha=1});
@@ -589,7 +681,7 @@ function draw(){
       const r=podium[i],by=BOT;
       rr(g,x-88,by-h,176,h,[18,18,0,0],c);text(g,i+1,x,by-h/2+4,F(76),'#500a28','center');
       sprite(g,r.kind,x,by-h-58,i?1.7:2.1,T,false,r.bot?1:nivel(r.id),r.bot?null:foto(r.id));
-      text(g,r.name+(r.bot?' (robô)':` +${PTS[i]*(fin?2:1)}`),x,by-h-(i?158:186),F(28),'#fff3e2','center',180);
+      text(g,r.name+(r.bot?' (robô)':` +${PTS[i]*(fin?2:1)*(r.dobro?2:1)}`),x,by-h-(i?158:186),F(28),'#fff3e2','center',180);
     });
     text(g,`Próxima corrida: comente ${kw}`,W/2,TOP+44,F(28,700),'#ffd9b8','center',W-60);
   }
